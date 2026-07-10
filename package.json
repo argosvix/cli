@@ -1,0 +1,51 @@
+{
+  "name": "@argosvix/cli",
+  "version": "0.1.0-alpha.9",
+  "description": "Argosvix CLI — one-command onboarding for AI agent observability. `npx @argosvix/cli init` authenticates in the browser, installs the SDK, wires the MCP server, and sends a test event.",
+  "author": "Yuto Makihara <hello@argosvix.com>",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "argosvix": "dist/index.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "argosvix",
+    "llm",
+    "observability",
+    "ai-agent",
+    "cli",
+    "mcp",
+    "onboarding"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.4.0",
+    "vitest": "^2.1.0"
+  },
+  "homepage": "https://argosvix.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/argosvix/cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/argosvix/cli/issues",
+    "email": "hello@argosvix.com"
+  }
+}
