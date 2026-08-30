@@ -49,6 +49,8 @@ const EN = {
     '  Note: the MCP server runs via npx, so it needs Node.js. Recording via the\n  Python SDK works without Node; only "ask your data in Cursor" needs it.',
   mcpInvalidJson: "  ⚠ Skipped {label}: existing config is not valid JSON ({path})",
   mcpWriteFailed: "  ⚠ Failed to write {label} config ({path})",
+  mcpClaudeCodeCliMissing:
+    "  ⚠ Skipped Claude Code: the `claude` CLI was not found on PATH",
 
   // project selection
   projectPrompt: "\nWhich project should calls be recorded to?",
@@ -85,7 +87,7 @@ const JA: Partial<Record<MessageKey, string>> = {
   done: "\n完了。 ダッシュボードで確認:",
 
   // browser approval
-  browserApprove: "ブラウザで承認してください (開かない場合は以下の URL を貼り付け):",
+  browserApprove: "ブラウザで許可してください (開かない場合は以下の URL を貼り付け):",
   noAccountHint:
     "Argosvix アカウントが無い場合はブラウザで新規登録し、確認メールのリンクを\n  押してから、このコマンドをもう一度実行してください。",
   htmlStateMismatch: "state が一致しません。 CLI からやり直してください。",
@@ -113,6 +115,8 @@ const JA: Partial<Record<MessageKey, string>> = {
     "  補足: MCP サーバーは npx 起動のため Node.js が必要です。記録(Python SDK)は\n  Node 無しで動きます。「Cursor で自分のデータに聞く」機能だけ Node が要ります。",
   mcpInvalidJson: "  ⚠ {label} の既存設定が不正な JSON のためスキップしました ({path})",
   mcpWriteFailed: "  ⚠ {label} の設定書き込みに失敗しました ({path})",
+  mcpClaudeCodeCliMissing:
+    "  ⚠ Claude Code をスキップしました: `claude` コマンドが PATH に見つかりません",
 
   // project selection
   projectPrompt: "\nどのプロジェクトに記録しますか?",

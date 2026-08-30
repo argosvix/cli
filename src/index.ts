@@ -47,6 +47,9 @@ import {
   wrapSnippet,
   type ProjectInfo,
   type Runtime,
+  upsertCodexToml,
+  runClaudeCodeSetup,
+  type RunResult,
 } from "./project.js";
 
 const API_BASE = process.env["ARGOSVIX_API_BASE"] ?? "https://ingest.argosvix.com";
@@ -198,10 +201,14 @@ async function authenticate(): Promise<AuthResult> {
   }
   const body = (await res.json().catch(() => null)) as AuthResult | null;
   // Validate the response (never write an empty key from a broken response).
+  // ⚠ prefix だけでなく全体を厳密な形式で見る。この鍵は後で Windows の shell:true 経由の
+  //    argv(claude mcp add --env KEY=...)にも渡るため、`argk_x\" & ...` のような値を
+  //    受けると shell 注入になる。.env 読み取り側は既に同じ形式で絞っており、auth 側だけ
+  //    緩かった(2026-07-28 Codex 指摘 SHIP BLOCKER)。
   if (
     !body ||
     typeof body.apiKey !== "string" ||
-    !body.apiKey.startsWith("argk_") ||
+    !/^argk_[A-Za-z0-9_-]+$/.test(body.apiKey) ||
     typeof body.accountId !== "string"
   ) {
     throw new Error(t("tokenUnexpectedResponse"));
@@ -274,7 +281,49 @@ function writeMcpConfig(path: string, apiKey: string, label: string): void {
   }
 }
 
-function configureMcp(apiKey: string): void {
+function writeCodexConfig(apiKey: string): void {
+  const codexDir = join(homedir(), ".codex");
+  // Same principle as Claude Desktop: only write when Codex is actually present.
+  if (!existsSync(codexDir)) return;
+  const path = join(codexDir, "config.toml");
+  try {
+    const next = upsertCodexToml(readFileSafe(path), apiKey);
+    writeSecretFile(path, next.endsWith("\n") ? next : `${next}\n`);
+    log(t("mcpConfigured", { label: "Codex CLI" }));
+  } catch {
+    log(t("mcpWriteFailed", { label: "Codex CLI", path }));
+  }
+}
+
+async function configureClaudeCode(apiKey: string): Promise<void> {
+  // Claude Code = same only-if-present principle. ⚠ 判定は ~/.claude だけにしない。
+  //    user スコープの MCP は公式 docs 上 ~/.claude.json に保存される(Codex 指摘)。
+  const home = homedir();
+  const present =
+    existsSync(join(home, ".claude")) ||
+    existsSync(join(home, ".claude.json")) ||
+    !!process.env["CLAUDE_CONFIG_DIR"];
+  if (!present) return;
+
+  // ~/.claude.json は Claude Code の内部状態ファイル(形式は契約されていない)なので
+  // 直接編集せず、公式 `claude mcp add` を経由する。判断の流れ(preflight → add 先行 →
+  // 失敗時のみ remove → 再 add)は runClaudeCodeSetup(純関数)にあり、テストが偽の
+  // 実行器で順序を検証している。
+  const result = await runClaudeCodeSetup(
+    (args) => spawnCapture("claude", args, 15_000),
+    apiKey,
+    LOCALE,
+  );
+  if (result === "cli-missing") {
+    log(t("mcpClaudeCodeCliMissing"));
+  } else if (result === "configured") {
+    log(t("mcpConfigured", { label: "Claude Code" }));
+  } else {
+    log(t("mcpWriteFailed", { label: "Claude Code", path: "claude mcp add" }));
+  }
+}
+
+async function configureMcp(apiKey: string): Promise<void> {
   // Cursor = ~/.cursor/mcp.json (created if missing; the primary agent-native path).
   writeMcpConfig(join(homedir(), ".cursor", "mcp.json"), apiKey, "Cursor");
   // Claude Desktop = only update when the config directory already exists (don't pollute machines without it installed).
@@ -282,6 +331,9 @@ function configureMcp(apiKey: string): void {
   if (claudePath && existsSync(dirname(claudePath))) {
     writeMcpConfig(claudePath, apiKey, "Claude Desktop");
   }
+  // Codex CLI = ~/.codex/config.toml, same only-if-present principle.
+  writeCodexConfig(apiKey);
+  await configureClaudeCode(apiKey);
 }
 
 async function installSdk(runtime: Runtime, cwd: string): Promise<void> {
@@ -295,6 +347,57 @@ async function installSdk(runtime: Runtime, cwd: string): Promise<void> {
   const r = await spawnInherit(cmd.cmd, cmd.args, cwd);
   if (r === 0) log(t("sdkInstalled"));
   else log(t("sdkInstallFailed", { cmd: cmdLine }));
+}
+
+/**
+ * Run a command quietly, capturing output, and resolve with { code, output, timedOut }.
+ *
+ * ⚠ Always give external processes a lifetime — a wedged `claude` must not hang init.
+ * ⚠ Windows runs through the shell (claude is a .cmd shim), so `child.kill()` would
+ *    only kill the shell and leak the real process, which could then write config
+ *    AFTER we reported failure (2026-07-28 Codex round 2 SHIP BLOCKER). Kill the
+ *    whole tree with `taskkill /T` there.
+ * ⚠ A `settled` guard prevents the close-after-kill race from double-resolving.
+ */
+function spawnCapture(
+  cmd: string,
+  args: string[],
+  timeoutMs = 15_000,
+): Promise<RunResult> {
+  const useShell = platform() === "win32";
+  return new Promise<RunResult>((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let output = "";
+    const done = (code: number) => {
+      if (settled) return;
+      settled = true;
+      resolve({ code, output: output.slice(0, 4000), timedOut });
+    };
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], shell: useShell });
+    child.stdout?.on("data", (d: Buffer) => (output += d.toString()));
+    child.stderr?.on("data", (d: Buffer) => (output += d.toString()));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (useShell && child.pid) {
+        // shell ごとでなくプロセス木ごと止める(取り残しが後から設定を書くのを防ぐ)
+        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      } else {
+        child.kill();
+      }
+      // ⚠ ここでは resolve しない。kill 後の close で 1 回だけ確定する(競合防止)。
+      //    万一 close が来ない場合に備えて短い猶予後に確定する。
+      setTimeout(() => done(1), 2_000);
+    }, timeoutMs);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done(timedOut ? 1 : (code ?? 1));
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      done(1);
+    });
+  });
 }
 
 function spawnInherit(cmd: string, args: string[], cwd: string): Promise<number> {
@@ -359,7 +462,7 @@ async function sendTestEvent(apiKey: string, projectId: string | null): Promise<
   const record = {
     id: `cli_setup_${Date.now()}`,
     provider: "openai",
-    model: "gpt-4o-mini",
+    model: "gpt-5-mini",
     timestamp: now,
     promptTokens: 8,
     completionTokens: 4,
@@ -445,7 +548,9 @@ async function cmdInit(opts: { forceLogin: boolean; project: string | null }): P
     requirements: existsSync(join(cwd, "requirements.txt")),
   });
   await installSdk(runtime, cwd);
-  configureMcp(apiKey);
+  // ⚠ await する。Claude Code の設定は外部プロセス(claude mcp add)なので、待たずに
+  //    進むとプロセス終了で設定が途中で切れる。
+  await configureMcp(apiKey);
   // The MCP server launches via npx, so Node/npm is required. In Python projects,
   // recording (via the SDK) works, but tell the user that the "ask your data in
   // Cursor" MCP won't start without Node.

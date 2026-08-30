@@ -11,7 +11,7 @@ npx @argosvix/cli init
 1. Opens your browser to approve once (creates an account-scoped API key — the only manual step).
 2. Writes `ARGOSVIX_API_KEY` to `.env` — plus `ARGOSVIX_PROJECT_ID` if you pick a project — and adds `.env` to `.gitignore`.
 3. Installs the SDK (`@argosvix/sdk` for Node, `argosvix` for Python).
-4. Wires the Argosvix **MCP server** into Cursor / Claude Desktop (so you can query and operate your observability data from chat).
+4. Wires the Argosvix **MCP server** into Cursor / Claude Desktop / Codex CLI (so you can query and operate your observability data from chat).
 5. Prints the one-line `wrap()` snippet to add to your code (or let your AI apply it).
 6. Sends a test event so you immediately see data in the dashboard.
 

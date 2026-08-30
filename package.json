@@ -1,6 +1,6 @@
 {
   "name": "@argosvix/cli",
-  "version": "0.1.0-alpha.9",
+  "version": "0.3.1",
   "description": "Argosvix CLI — one-command onboarding for AI agent observability. `npx @argosvix/cli init` authenticates in the browser, installs the SDK, wires the MCP server, and sends a test event.",
   "author": "Yuto Makihara <hello@argosvix.com>",
   "license": "MIT",
@@ -37,7 +37,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^2.1.0"
+    "vitest": "^3.2.6"
   },
   "homepage": "https://argosvix.com",
   "repository": {

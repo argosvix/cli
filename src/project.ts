@@ -150,6 +150,65 @@ export function mergeMcpConfig(
   return { ...base, mcpServers: servers };
 }
 
+/**
+ * Build the `claude mcp add` argv for Claude Code (pure function = testable).
+ *
+ * ⚠ Flag order matters: if the server name comes directly after an `--env` pair, the
+ * Claude CLI reads the name as another KEY=value pair and rejects it (official docs,
+ * verified 2026-07-28). Always keep `--scope user` between the last `--env` and the name.
+ */
+export function claudeCodeMcpAddArgs(apiKey: string, locale = "en"): string[] {
+  const args = ["mcp", "add", "--env", `ARGOSVIX_API_KEY=${apiKey}`];
+  if (locale === "ja") args.push("--env", "ARGOSVIX_MCP_LANG=ja");
+  args.push("--scope", "user", "argosvix", "--", "npx", "-y", "@argosvix/mcp-server");
+  return args;
+}
+
+/** 外部コマンド 1 回の結果。⚠ exit code だけでは失敗の種類を区別できない。 */
+export interface RunResult {
+  code: number;
+  /** stdout + stderr の連結(判定に使うのは "already exists" の有無だけ)。 */
+  output: string;
+  timedOut: boolean;
+}
+
+/**
+ * Claude Code 登録の判断の流れ(純関数 = 偽の実行器でテストできる)。
+ *
+ * 実測(2026-07-28、Claude Code 2.1.211 実機)に基づく設計:
+ *   - 新規: add 1 回で完了(remove は一度も走らない)
+ *   - 既存名: add は **exit 1 + 出力 "already exists"** で、キーは更新されない。
+ *     回転には remove → 再 add が必須
+ *
+ * 🔴 **remove してよいのは "already exists" と確認できたときだけ。** exit code だけ見て
+ * remove すると、timeout・権限エラー・壊れた config など別の失敗でも、動いていた既存
+ * 設定を消して前より悪くする(2026-07-28 Codex round 2 SHIP BLOCKER)。timeout は
+ * 「まだ書き込み中かもしれない」でもあるので、なおさら触らない。
+ * remove が失敗したら再 add もしない(状態が分からないまま重ねない)。
+ */
+export async function runClaudeCodeSetup(
+  run: (args: string[]) => Promise<RunResult>,
+  apiKey: string,
+  locale = "en",
+): Promise<"configured" | "failed" | "cli-missing"> {
+  if ((await run(["--version"])).code !== 0) return "cli-missing";
+
+  const first = await run(claudeCodeMcpAddArgs(apiKey, locale));
+  if (first.code === 0) return "configured";
+  if (first.timedOut || !/already exists/i.test(first.output)) return "failed";
+
+  const removed = await run(claudeCodeMcpRemoveArgs());
+  if (removed.code !== 0) return "failed";
+
+  const second = await run(claudeCodeMcpAddArgs(apiKey, locale));
+  return second.code === 0 ? "configured" : "failed";
+}
+
+/** argv for removing a previously-added server (ignore failures = first run has nothing to remove). */
+export function claudeCodeMcpRemoveArgs(): string[] {
+  return ["mcp", "remove", "--scope", "user", "argosvix"];
+}
+
 /** Extract a flag value from argv (supports both --name value and --name=value). */
 export function flagValue(argv: string[], name: string): string | null {
   const eq = argv.find((a) => a.startsWith(`--${name}=`));
@@ -209,4 +268,54 @@ export function parsePackageVersion(packageJsonText: string): string {
   } catch {
     return "unknown";
   }
+}
+
+// Codex CLI keeps its MCP servers in ~/.codex/config.toml ([mcp_servers.<name>] tables).
+// Appending a complete table is structurally safe in TOML (a new [header] always closes
+// the previous table), so no TOML parser is needed (the CLI is deliberately zero-dep).
+// An existing argosvix block is replaced in place (so a rotated API key is picked up,
+// mirroring the JSON paths). Two TOML pitfalls handled without a parser (Codex review):
+//   - the header match is line-anchored, so "# [mcp_servers.argosvix]" comment lines
+//     never count as an existing block
+//   - the replacement range swallows descendant tables ([mcp_servers.argosvix.env]
+//     etc.) — leaving one behind would conflict with the inline `env = {...}` and
+//     make the whole file unparseable for Codex
+// Residual risk (accepted): a multi-line string whose content happens to contain a
+// line exactly matching a table header would confuse the splice; a realistic Codex
+// config does not contain such strings, and a parser dependency is not worth it here.
+export function upsertCodexToml(existing: string, apiKey: string): string {
+  const block = [
+    "[mcp_servers.argosvix]",
+    'command = "npx"',
+    'args = ["-y", "@argosvix/mcp-server"]',
+    `env = { ARGOSVIX_API_KEY = "${apiKey}" }`,
+    "",
+  ].join("\n");
+  const headerMatch = /^[ \t]*\[mcp_servers\.argosvix\][ \t]*\r?$/m.exec(existing);
+  if (!headerMatch) {
+    const sep =
+      existing.length === 0 || existing.endsWith("\n\n")
+        ? ""
+        : existing.endsWith("\n")
+          ? "\n"
+          : "\n\n";
+    return `${existing}${sep}${block}`;
+  }
+  const start = headerMatch.index;
+  // End = the next table header that is NOT the argosvix table or one of its
+  // descendants ([mcp_servers.argosvix.*] / [[mcp_servers.argosvix.*]]).
+  const afterHeader = start + headerMatch[0].length;
+  const rest = existing.slice(afterHeader);
+  const nextHeaderRe = /^[ \t]*\[\[?([^\]\r\n]+)/gm;
+  let end = existing.length;
+  let m: RegExpExecArray | null;
+  while ((m = nextHeaderRe.exec(rest)) !== null) {
+    const name = m[1].trim();
+    if (name === "mcp_servers.argosvix" || name.startsWith("mcp_servers.argosvix.")) {
+      continue; // descendant/duplicate table: part of the block being replaced
+    }
+    end = afterHeader + m.index;
+    break;
+  }
+  return existing.slice(0, start) + block + existing.slice(end);
 }
